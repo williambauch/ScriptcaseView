@@ -12,6 +12,11 @@ const MAX_ITEMS = 12;
 const MENU_CONTEXTS = ["page", "frame", "selection", "editable", "link", "image", "video", "audio"];
 
 const canContextMenus = !!(chrome.contextMenus && chrome.contextMenus.create);
+// onShown é o evento oficial que dispara ANTES do menu ser desenhado pelo
+// Chrome — é o único jeito de o 1º clique já mostrar os títulos atualizados.
+// (Na primeira versão ele causou erro de worker; aqui é usado com detecção
+// segura e fallback via CONTEXT_MENU_OPEN do content script.)
+const hasOnShown = !!(chrome.contextMenus && chrome.contextMenus.onShown);
 
 let menuItemsCreated = false;
 let appByMenuId = {};   // menuId -> { frameId, appName, project }
@@ -131,7 +136,7 @@ function getCachedApps(tabId, clickedFrameId) {
 }
 
 // Atualização em segundo plano: consulta todos os frames e sincroniza o cache
-async function refreshAppsFromFrames(tabId, clickedFrameId) {
+async function refreshAppsFromFrames(tabId, clickedFrameId, showLoading) {
   let frames = [];
   try {
     frames = await chrome.webNavigation.getAllFrames({ tabId: tabId });
@@ -150,16 +155,17 @@ async function refreshAppsFromFrames(tabId, clickedFrameId) {
     }
   }
   if (changed) {
-    await renderAppList(getCachedApps(tabId, clickedFrameId));
+    await renderAppList(getCachedApps(tabId, clickedFrameId), showLoading);
     refreshMenus();
   }
 }
 
 /* ---------- renderização do menu ---------- */
 
-async function renderAppList(apps) {
+async function renderAppList(apps, showLoading) {
   if (!menuItemsCreated || !canContextMenus) return;
   appByMenuId = {};
+  const loading = showLoading && apps.length === 0;
   for (let i = 0; i < MAX_ITEMS; i++) {
     const menuId = "scv-app-" + i;
     const app = apps[i];
@@ -171,6 +177,13 @@ async function renderAppList(apps) {
           visible: true
         });
         appByMenuId[menuId] = app;
+      } else if (loading && i === 0) {
+        // Cache ainda vazio: placeholder de carregamento (a lista chega no
+        // refresh em segundo plano / próximo clique)
+        await chrome.contextMenus.update(menuId, {
+          title: "⏳ Carregando aplicações…",
+          visible: true
+        });
       } else {
         await chrome.contextMenus.update(menuId, { visible: false });
       }
@@ -178,7 +191,7 @@ async function renderAppList(apps) {
   }
 }
 
-async function handleContextMenuOpen(tabId, clickedFrameId, fieldInfo) {
+async function handleContextMenuOpen(tabId, clickedFrameId, fieldInfo, isScriptcasePage) {
   // Garante o cache carregado (o worker pode ter reiniciado desde o último uso)
   await loadCache();
   await createMenuItems();
@@ -195,11 +208,11 @@ async function handleContextMenuOpen(tabId, clickedFrameId, fieldInfo) {
 
   // Renderização IMEDIATA a partir do cache — o menu abre já atualizado
   const apps = getCachedApps(tabId, clickedFrameId);
-  await renderAppList(apps);
+  await renderAppList(apps, isScriptcasePage);
   refreshMenus();
 
   // Sincronização em segundo plano (não bloqueia a abertura do menu)
-  refreshAppsFromFrames(tabId, clickedFrameId);
+  refreshAppsFromFrames(tabId, clickedFrameId, isScriptcasePage);
 }
 
 /* ---------- eventos ---------- */
@@ -221,14 +234,51 @@ safeRegister(() => {
 
     // Atualiza o cache com a aplicação do frame clicado
     upsertCache(tabId, frameId, msg.appInfo || null);
+    const isSc = !!(msg.appInfo && msg.appInfo.isScriptcase);
 
+    if (hasOnShown) {
+      // Com onShown, a renderização acontece lá (timing correto: antes do
+      // menu ser desenhado). Aqui só alimentamos o cache.
+      sendResponse({ ok: true });
+      return;
+    }
+
+    // Fallback (Chrome sem onShown): renderiza via mensagem do content script
     menuBusy = menuBusy
-      .then(() => handleContextMenuOpen(tabId, frameId, msg.fieldInfo || null))
+      .then(() => handleContextMenuOpen(tabId, frameId, msg.fieldInfo || null, isSc))
       .then(() => sendResponse({ ok: true }))
       .catch(() => sendResponse({ ok: false }));
     return true; // resposta assíncrona
   });
 });
+
+// MECANISMO OFICIAL: dispara ANTES do menu ser desenhado pelo Chrome.
+// Atualiza campo + aplicações e chama refresh() — o 1º clique já abre
+// com a lista correta.
+if (hasOnShown) {
+  safeRegister(() => {
+    chrome.contextMenus.onShown.addListener(async (info, tab) => {
+      if (!tab || tab.id == null) return;
+      const frameId = typeof info.frameId === "number" ? info.frameId : 0;
+
+      // Campo clicado (o content script guarda o último alvo do contextmenu)
+      let fieldInfo = null;
+      try {
+        const resp = await chrome.tabs.sendMessage(tab.id, { type: "GET_FIELD_INFO" }, { frameId: frameId });
+        if (resp && resp.fieldName) fieldInfo = resp;
+      } catch (e) { /* frame sem content script */ }
+
+      // A página clicada é Scriptcase? (para decidir se mostra loading)
+      let isSc = false;
+      try {
+        const resp = await chrome.tabs.sendMessage(tab.id, { type: "GET_APP_INFO" }, { frameId: frameId });
+        isSc = !!(resp && resp.isScriptcase);
+      } catch (e) {}
+
+      await handleContextMenuOpen(tab.id, frameId, fieldInfo, isSc);
+    });
+  });
+}
 
 // Ao navegar para outra página, limpa o cache da aba
 safeRegister(() => {

@@ -250,6 +250,11 @@
       return;
     }
 
+    if (msg.type === "GET_FIELD_INFO") {
+      sendResponse(lastFieldInfo);
+      return;
+    }
+
     if (msg.type === "COPY_APP_NAME") {
       const info = getAppInfo();
       if (!info.appName) {
