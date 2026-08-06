@@ -22,6 +22,13 @@ let menuItemsCreated = false;
 let appByMenuId = {};   // menuId -> { frameId, appName, project }
 let menuBusy = Promise.resolve();
 
+// Contexto do clique mais recente, informado pelo content script via
+// CONTEXT_MENU_OPEN (dispara no evento contextmenu, ANTES do onShown).
+// Assim o onShown não precisa consultar os frames de novo — apenas renderiza
+// a partir do cache, mantendo o hot path rápido o bastante para o Chrome
+// desenhar o menu já atualizado no 1º clique.
+let pendingCtx = null; // { tabId, frameId, fieldInfo, appInfo, ts }
+
 // Cache de aplicações por aba: tabId -> { frameId: {frameId, appName, project} }
 // Persistido em chrome.storage.session: sobrevive ao reinício do service worker
 // (MV3 encerra o worker após ~30s inativo). Sem isso, o cache em memória se
@@ -74,38 +81,56 @@ function safeRegister(fn) {
 
 /* ---------- criação do menu ---------- */
 
-async function createMenuItems() {
-  if (menuItemsCreated || !canContextMenus) return;
+// Criação RÁPIDA e PARALELA dos itens. Não usa removeAll() no caminho
+// quente: se os itens já existirem (persistem entre suspensões do worker),
+// create() falha rápido com "duplicate id" e o erro é tratado (flag=true).
+// removeAll só é usado no onInstalled, para limpar itens órfãos de versões
+// antigas. Isso garante que no 1º clique os itens já existam quando o menu
+// for desenhado.
+async function createMenuItems(force) {
+  if (!canContextMenus) return;
+  if (!force && menuItemsCreated) return;
+  if (force) {
+    try { await chrome.contextMenus.removeAll(); } catch (e) {}
+    menuItemsCreated = false;
+  }
   try {
-    // Remove itens órfãos de execuções anteriores do worker (que persistem no
-    // Chrome após o reinício do service worker). Evita "duplicate id".
-    await chrome.contextMenus.removeAll();
-    await chrome.contextMenus.create({
-      id: MENU_FIELD,
-      title: "🖊️ …",
-      visible: false,
-      contexts: MENU_CONTEXTS,
-      documentUrlPatterns: ["http://*/*", "https://*/*"]
-    });
-    await chrome.contextMenus.create({
-      id: MENU_SEP,
-      type: "separator",
-      visible: false,
-      contexts: MENU_CONTEXTS,
-      documentUrlPatterns: ["http://*/*", "https://*/*"]
-    });
-    for (let i = 0; i < MAX_ITEMS; i++) {
-      await chrome.contextMenus.create({
-        id: "scv-app-" + i,
-        title: "…",
+    await Promise.all([
+      chrome.contextMenus.create({
+        id: MENU_FIELD,
+        title: "🖊️ …",
         visible: false,
         contexts: MENU_CONTEXTS,
         documentUrlPatterns: ["http://*/*", "https://*/*"]
-      });
-    }
+      }),
+      chrome.contextMenus.create({
+        id: MENU_SEP,
+        type: "separator",
+        visible: false,
+        contexts: MENU_CONTEXTS,
+        documentUrlPatterns: ["http://*/*", "https://*/*"]
+      })
+    ].concat(
+      Array.from({ length: MAX_ITEMS }, (_, i) =>
+        chrome.contextMenus.create({
+          id: "scv-app-" + i,
+          title: "…",
+          visible: false,
+          contexts: MENU_CONTEXTS,
+          documentUrlPatterns: ["http://*/*", "https://*/*"]
+        })
+      )
+    ));
     menuItemsCreated = true;
-  } catch (e) { /* item já existe ou erro transitório */ }
+  } catch (e) {
+    // duplicate id = os itens já existem (worker reiniciou, itens persistem)
+    menuItemsCreated = true;
+  }
 }
+
+// Criação ansiosa: roda sempre que o worker inicia/acorda, para os itens
+// existirem ANTES do primeiro clique.
+createMenuItems(false).catch(() => {});
 
 function refreshMenus() {
   if (chrome.contextMenus && typeof chrome.contextMenus.refresh === "function") {
@@ -166,45 +191,48 @@ async function renderAppList(apps, showLoading) {
   if (!menuItemsCreated || !canContextMenus) return;
   appByMenuId = {};
   const loading = showLoading && apps.length === 0;
+  const tasks = [];
   for (let i = 0; i < MAX_ITEMS; i++) {
     const menuId = "scv-app-" + i;
     const app = apps[i];
-    try {
-      if (app) {
-        const prefix = app.clicked ? "👉 " : "";
-        await chrome.contextMenus.update(menuId, {
-          title: prefix + app.appName,
-          visible: true
-        });
-        appByMenuId[menuId] = app;
-      } else if (loading && i === 0) {
-        // Cache ainda vazio: placeholder de carregamento (a lista chega no
-        // refresh em segundo plano / próximo clique)
-        await chrome.contextMenus.update(menuId, {
-          title: "⏳ Carregando aplicações…",
-          visible: true
-        });
-      } else {
-        await chrome.contextMenus.update(menuId, { visible: false });
-      }
-    } catch (e) {}
+    if (app) {
+      const prefix = app.clicked ? "👉 " : "";
+      appByMenuId[menuId] = app;
+      tasks.push(
+        chrome.contextMenus
+          .update(menuId, { title: prefix + app.appName, visible: true })
+          .catch(() => {})
+      );
+    } else if (loading && i === 0) {
+      // Cache ainda vazio: placeholder de carregamento (a lista chega no
+      // refresh em segundo plano / próximo clique)
+      tasks.push(
+        chrome.contextMenus
+          .update(menuId, { title: "⏳ Carregando aplicações…", visible: true })
+          .catch(() => {})
+      );
+    } else {
+      tasks.push(chrome.contextMenus.update(menuId, { visible: false }).catch(() => {}));
+    }
   }
+  await Promise.all(tasks);
 }
 
 async function handleContextMenuOpen(tabId, clickedFrameId, fieldInfo, isScriptcasePage) {
-  // Garante o cache carregado (o worker pode ter reiniciado desde o último uso)
-  await loadCache();
-  await createMenuItems();
+  // Garante o cache carregado e os itens criados (worker pode ter reiniciado)
+  await Promise.all([loadCache(), createMenuItems(false)]);
 
-  // Nome do campo (se o clique foi num campo) + separador
+  // Nome do campo (se o clique foi num campo) + separador — em paralelo
   const hasField = !!(fieldInfo && fieldInfo.fieldName);
-  try {
-    await chrome.contextMenus.update(MENU_FIELD, {
-      title: hasField ? "🖊️ " + fieldInfo.fieldName : "🖊️ …",
-      visible: hasField
-    });
-    await chrome.contextMenus.update(MENU_SEP, { visible: hasField });
-  } catch (e) {}
+  await Promise.all([
+    chrome.contextMenus
+      .update(MENU_FIELD, {
+        title: hasField ? "🖊️ " + fieldInfo.fieldName : "🖊️ …",
+        visible: hasField
+      })
+      .catch(() => {}),
+    chrome.contextMenus.update(MENU_SEP, { visible: hasField }).catch(() => {})
+  ]);
 
   // Renderização IMEDIATA a partir do cache — o menu abre já atualizado
   const apps = getCachedApps(tabId, clickedFrameId);
@@ -232,13 +260,20 @@ safeRegister(() => {
 
     if (msg.type !== "CONTEXT_MENU_OPEN") return;
 
-    // Atualiza o cache com a aplicação do frame clicado
+    // Atualiza o cache e guarda o contexto do clique (consumido pelo onShown)
     upsertCache(tabId, frameId, msg.appInfo || null);
+    pendingCtx = {
+      tabId: tabId,
+      frameId: frameId,
+      fieldInfo: msg.fieldInfo || null,
+      appInfo: msg.appInfo || null,
+      ts: Date.now()
+    };
     const isSc = !!(msg.appInfo && msg.appInfo.isScriptcase);
 
     if (hasOnShown) {
       // Com onShown, a renderização acontece lá (timing correto: antes do
-      // menu ser desenhado). Aqui só alimentamos o cache.
+      // menu ser desenhado). Aqui só alimentamos cache + contexto.
       sendResponse({ ok: true });
       return;
     }
@@ -254,26 +289,32 @@ safeRegister(() => {
 
 // MECANISMO OFICIAL: dispara ANTES do menu ser desenhado pelo Chrome.
 // Atualiza campo + aplicações e chama refresh() — o 1º clique já abre
-// com a lista correta.
+// com a lista correta. Usa o pendingCtx (sem consultar frames) para manter
+// o hot path rápido.
 if (hasOnShown) {
   safeRegister(() => {
     chrome.contextMenus.onShown.addListener(async (info, tab) => {
       if (!tab || tab.id == null) return;
       const frameId = typeof info.frameId === "number" ? info.frameId : 0;
 
-      // Campo clicado (o content script guarda o último alvo do contextmenu)
       let fieldInfo = null;
-      try {
-        const resp = await chrome.tabs.sendMessage(tab.id, { type: "GET_FIELD_INFO" }, { frameId: frameId });
-        if (resp && resp.fieldName) fieldInfo = resp;
-      } catch (e) { /* frame sem content script */ }
-
-      // A página clicada é Scriptcase? (para decidir se mostra loading)
       let isSc = false;
-      try {
-        const resp = await chrome.tabs.sendMessage(tab.id, { type: "GET_APP_INFO" }, { frameId: frameId });
-        isSc = !!(resp && resp.isScriptcase);
-      } catch (e) {}
+      const pc = pendingCtx;
+      if (pc && pc.tabId === tab.id && pc.frameId === frameId && Date.now() - pc.ts < 3000) {
+        // Contexto fresco vindo do content script: sem round-trips a frames
+        fieldInfo = pc.fieldInfo;
+        isSc = !!(pc.appInfo && pc.appInfo.isScriptcase);
+      } else {
+        // Fallback: consulta o frame diretamente
+        try {
+          const r = await chrome.tabs.sendMessage(tab.id, { type: "GET_FIELD_INFO" }, { frameId: frameId });
+          if (r && r.fieldName) fieldInfo = r;
+        } catch (e) { /* frame sem content script */ }
+        try {
+          const r = await chrome.tabs.sendMessage(tab.id, { type: "GET_APP_INFO" }, { frameId: frameId });
+          isSc = !!(r && r.isScriptcase);
+        } catch (e) {}
+      }
 
       await handleContextMenuOpen(tab.id, frameId, fieldInfo, isSc);
     });
@@ -292,8 +333,9 @@ safeRegister(() => {
 
 safeRegister(() => {
   chrome.runtime.onInstalled.addListener(async (details) => {
+    // removeAll apenas aqui: limpa itens órfãos de versões anteriores
     await loadCache();
-    await createMenuItems();
+    await createMenuItems(true);
     if (details && details.reason === "install") {
       chrome.runtime.openOptionsPage();
     }
@@ -303,7 +345,7 @@ safeRegister(() => {
 safeRegister(() => {
   chrome.runtime.onStartup.addListener(async () => {
     await loadCache();
-    await createMenuItems();
+    await createMenuItems(false);
   });
 });
 
