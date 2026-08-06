@@ -40,6 +40,7 @@ dbg("canContextMenus:", canContextMenus, "| hasOnShown:", hasOnShown);
 let menuItemsCreated = false;
 let appByMenuId = {};   // menuId -> { frameId, appName, project }
 let menuBusy = Promise.resolve();
+let createPromise = null; // serializa a criação (evita corrida entre wake e onInstalled)
 
 // Contexto do clique mais recente, informado pelo content script via
 // CONTEXT_MENU_OPEN (dispara no evento contextmenu, ANTES do onShown).
@@ -117,45 +118,55 @@ async function createMenuItems(force) {
     dbg("createMenuItems: já criados (skip)");
     return;
   }
-  dbg("createMenuItems: criando itens (force=" + force + ")…");
-  if (force) {
-    try { await chrome.contextMenus.removeAll(); } catch (e) { dbgErr("removeAll erro:", e && e.message); }
-    menuItemsCreated = false;
+  // Serializa: se já estiver criando, espera a criação atual terminar
+  if (createPromise) {
+    dbg("createMenuItems: aguardando criação em andamento…");
+    await createPromise;
+    if (!force && menuItemsCreated) return;
   }
-  try {
-    await Promise.all([
-      chrome.contextMenus.create({
-        id: MENU_FIELD,
-        title: "🖊️ …",
-        visible: false,
-        contexts: MENU_CONTEXTS,
-        documentUrlPatterns: ["http://*/*", "https://*/*"]
-      }),
-      chrome.contextMenus.create({
-        id: MENU_SEP,
-        type: "separator",
-        visible: false,
-        contexts: MENU_CONTEXTS,
-        documentUrlPatterns: ["http://*/*", "https://*/*"]
-      })
-    ].concat(
-      Array.from({ length: MAX_ITEMS }, (_, i) =>
+  createPromise = (async () => {
+    dbg("createMenuItems: criando itens (force=" + force + ")…");
+    if (force) {
+      try { await chrome.contextMenus.removeAll(); } catch (e) { dbgErr("removeAll erro:", e && e.message); }
+      menuItemsCreated = false;
+    }
+    try {
+      await Promise.all([
         chrome.contextMenus.create({
-          id: "scv-app-" + i,
-          title: "…",
+          id: MENU_FIELD,
+          title: "🖊️ …",
+          visible: false,
+          contexts: MENU_CONTEXTS,
+          documentUrlPatterns: ["http://*/*", "https://*/*"]
+        }),
+        chrome.contextMenus.create({
+          id: MENU_SEP,
+          type: "separator",
           visible: false,
           contexts: MENU_CONTEXTS,
           documentUrlPatterns: ["http://*/*", "https://*/*"]
         })
-      )
-    ));
-    menuItemsCreated = true;
-    dbg("createMenuItems: OK (14 itens)");
-  } catch (e) {
-    // duplicate id = os itens já existem (worker reiniciou, itens persistem)
-    menuItemsCreated = true;
-    dbg("createMenuItems: itens já existiam (", e && e.message, ")");
-  }
+      ].concat(
+        Array.from({ length: MAX_ITEMS }, (_, i) =>
+          chrome.contextMenus.create({
+            id: "scv-app-" + i,
+            title: "…",
+            visible: false,
+            contexts: MENU_CONTEXTS,
+            documentUrlPatterns: ["http://*/*", "https://*/*"]
+          })
+        )
+      ));
+      menuItemsCreated = true;
+      dbg("createMenuItems: OK (14 itens)");
+    } catch (e) {
+      // duplicate id = os itens já existem (worker reiniciou, itens persistem)
+      menuItemsCreated = true;
+      dbg("createMenuItems: itens já existiam (", e && e.message, ")");
+    }
+  })();
+  await createPromise;
+  createPromise = null;
 }
 
 // Criação ansiosa: roda sempre que o worker inicia/acorda, para os itens
@@ -287,10 +298,21 @@ safeRegister(() => {
     const tabId = sender.tab ? sender.tab.id : null;
     const frameId = typeof sender.frameId === "number" ? sender.frameId : 0;
 
-    // Registro do frame: alimenta o cache (acontece no load da página)
+    // Registro do frame: alimenta o cache e RENDERIZA o menu imediatamente,
+    // para os títulos já estarem corretos quando o usuário clicar.
     if (msg.type === "APP_INFO") {
       dbg("📡 APP_INFO | tab=", tabId, "| frame=", frameId, "| app=", msg.appInfo && msg.appInfo.appName, "| isSc=", msg.appInfo && msg.appInfo.isScriptcase);
-      upsertCache(tabId, frameId, msg.appInfo || null);
+      const changed = upsertCache(tabId, frameId, msg.appInfo || null);
+      if (changed) {
+        menuBusy = menuBusy
+          .then(async () => {
+            await loadCache();
+            await createMenuItems(false);
+            // -1 = nenhum frame marcado como clicado (renderização proativa)
+            await renderAppList(getCachedApps(tabId, -1), false);
+          })
+          .catch(() => {});
+      }
       return;
     }
 
@@ -383,9 +405,10 @@ safeRegister(() => {
 
 safeRegister(() => {
   chrome.runtime.onInstalled.addListener(async (details) => {
-    // removeAll apenas aqui: limpa itens órfãos de versões anteriores
+    // Sem removeAll forçado: os IDs são fixos e a criação serializada evita
+    // corrida com o createMenuItems do wake (que causava "duplicate id").
     await loadCache();
-    await createMenuItems(true);
+    await createMenuItems(false);
     if (details && details.reason === "install") {
       chrome.runtime.openOptionsPage();
     }

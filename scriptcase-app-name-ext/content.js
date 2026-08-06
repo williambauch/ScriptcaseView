@@ -238,20 +238,45 @@
     };
   }
 
-  // O service worker (MV3) nem sempre expõe chrome.contextMenus.onShown.
-  // Aqui avisamos o background no momento exato do clique direito, em
-  // qualquer frame (parent ou iframe), para ele atualizar o menu.
+  // O service worker (MV3) nem sempre expõe chrome.contextMenus.onShown
+  // (neste Chrome: hasOnShown=false). Sem onShown, o menu é desenhado pelo
+  // Chrome assim que o botão direito é solto — qualquer atualização feita
+  // depois disso só vale para o próximo menu.
+  //
+  // Solução: avisar o background já no MOUSEDOWN (botão direito PRESSIONADO),
+  // que dispara ~100-300ms ANTES do menu abrir. Isso dá tempo ao worker de
+  // acordar e renderizar os itens antes de o Chrome desenhar o menu.
+  let lastSentTs = 0;
+  function notifyBackground(target, source) {
+    const info = getAppInfo();
+    const fieldInfo = getFieldInfo(target);
+    lastFieldInfo = fieldInfo;
+    // Dedup: mousedown + contextmenu podem disparar juntos; envia só 1x
+    const now = Date.now();
+    if (now - lastSentTs < 300) {
+      dbg("⏭️ skip notify (dedup ", source, ")");
+      return;
+    }
+    lastSentTs = now;
+    dbg("🖱️", source, "| app=", info.appName, "| campo=", fieldInfo && fieldInfo.fieldName);
+    try {
+      chrome.runtime.sendMessage({ type: "CONTEXT_MENU_OPEN", appInfo: info, fieldInfo: fieldInfo });
+    } catch (err) { /* extensão em recarga */ }
+  }
+
+  // 1) MOUSEDOWN com botão direito — o mais cedo possível (antes do menu)
+  document.addEventListener(
+    "mousedown",
+    (e) => {
+      if (e.button === 2) notifyBackground(e.target, "mousedown");
+    },
+    true
+  );
+
+  // 2) CONTEXTMENU — redundância (menu via teclado Shift+F10, touch, etc.)
   document.addEventListener(
     "contextmenu",
-    (e) => {
-      const info = getAppInfo();
-      const fieldInfo = getFieldInfo(e.target);
-      lastFieldInfo = fieldInfo;
-      dbg("🖱️ contextmenu | app=", info.appName, "| campo=", fieldInfo && fieldInfo.fieldName, "| alvo=", e.target.tagName);
-      try {
-        chrome.runtime.sendMessage({ type: "CONTEXT_MENU_OPEN", appInfo: info, fieldInfo: fieldInfo });
-      } catch (err) { /* extensão em recarga */ }
-    },
+    (e) => notifyBackground(e.target, "contextmenu"),
     true // fase de captura: funciona mesmo se a aplicação parar a propagação
   );
 
