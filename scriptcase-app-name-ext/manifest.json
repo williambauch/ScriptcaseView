@@ -1,0 +1,38 @@
+{
+  "manifest_version": 3,
+  "name": "ScriptcaseView",
+  "version": "1.5.0",
+  "description": "Lista as aplicações Scriptcase da página (parent/iframe) ao clicar com o botão direito e copia o nome escolhido, ou o nome do campo (input/select/checkbox) clicado, para a área de transferência.",
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "action": {
+    "default_title": "ScriptcaseView",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "options_page": "options.html",
+  "permissions": [
+    "contextMenus",
+    "clipboardWrite",
+    "storage",
+    "webNavigation"
+  ],
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle",
+      "all_frames": true
+    }
+  ],
+  "background": {
+    "service_worker": "background.js"
+  }
+}

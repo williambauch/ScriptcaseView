@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <title>ScriptcaseView</title>
+  <style>
+    body {
+      font: 13px/1.5 "Segoe UI", Arial, sans-serif;
+      width: 320px;
+      margin: 0;
+      padding: 14px;
+      color: #202124;
+    }
+    h1 { font-size: 14px; margin: 0 0 12px; }
+    .row { margin: 6px 0; }
+    .label {
+      color: #5f6368;
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: .4px;
+    }
+    .val { font-weight: 600; word-break: break-all; }
+    .val.small { font-weight: 400; font-size: 11px; color: #5f6368; }
+    .hint { color: #5f6368; }
+    button {
+      flex: 1;
+      background: #1a73e8;
+      color: #fff;
+      border: none;
+      padding: 8px 10px;
+      border-radius: 6px;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    button:hover { background: #1765cc; }
+    .actions { display: flex; gap: 8px; margin-top: 14px; }
+    #status { margin-top: 10px; color: #188038; font-weight: 600; min-height: 18px; }
+    a { color: #1a73e8; text-decoration: none; font-size: 12px; }
+    footer { margin-top: 12px; border-top: 1px solid #e8eaed; padding-top: 8px; }
+  </style>
+</head>
+<body>
+  <h1>📋 ScriptcaseView</h1>
+  <div id="info">Identificando…</div>
+  <footer><a href="#" id="openOptions">⚙️ Configurações</a></footer>
+  <script src="popup.js"></script>
+</body>
+</html>

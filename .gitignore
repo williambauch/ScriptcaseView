@@ -1,0 +1,6 @@
+# Arquivos de documentação/prompt local
+prompt_inicial_.md
+
+# Node
+node_modules/
+npm-debug.log*
