@@ -55,9 +55,15 @@
   }
 
   function getAppNameFromUrl() {
-    // /scriptcase/app/{projeto}/{aplicacao}/index.php  (desenvolvimento)
-    const m = location.pathname.match(/\/app\/[^/]+\/([^/]+)\/index\.php$/i);
-    if (m) return m[1];
+    // /scriptcase/app/{projeto}/{aplicacao}/...  (desenvolvimento)
+    // Casa com index.php E com arquivos internos do Scriptcase (pesquisa,
+    // refinamento de filtro, exportação etc.) que ficam na pasta da app,
+    // ex.: .../grid_public_mro_tasks/grid_public_mro_tasks_refin_modal.php
+    const m = location.pathname.match(/\/app\/[^/]+\/([^/]+)\//i);
+    if (m) {
+      const name = m[1];
+      if (name && name !== "_lib") return name;
+    }
     // /{pasta}/{aplicacao}/index.php  (publicação genérica)
     const m2 = location.pathname.match(/\/([^/]+)\/index\.php$/i);
     if (m2) {
@@ -74,13 +80,26 @@
     // Marcador oficial do Scriptcase: <input name="SC_lig_apl_orig" value="app">
     const inp = document.querySelector('input[name="SC_lig_apl_orig"]');
     if (inp && inp.value) return inp.value.trim();
+    // Frames de filtro/modal (ex.: *_refin_modal.php) nem sempre têm o
+    // marcador; o frame PAI (a aplicação) normalmente tem. Mesma origem =
+    // podemos ler o document do parent.
+    try {
+      if (window.parent && window.parent.document && window.parent.document !== document) {
+        const pInp = window.parent.document.querySelector('input[name="SC_lig_apl_orig"]');
+        if (pInp && pInp.value) return pInp.value.trim();
+      }
+    } catch (e) { /* cross-origin */ }
     return null;
   }
 
   function getTitleName() {
     // O <title> do Scriptcase normalmente é o nome da aplicação
     const t = (document.title || "").trim();
-    return t || null;
+    if (!t) return null;
+    // Títulos de filtro (ex.: "Filtro de public.mro_tasks") não são nomes
+    // de aplicação — ignora para não poluir a lista
+    if (/^filtro de /i.test(t)) return null;
+    return t;
   }
 
   function hasScriptcaseDomMarker() {
