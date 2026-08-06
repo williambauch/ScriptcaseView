@@ -183,10 +183,16 @@
     } catch (e) { /* extensão em recarga */ }
   }
 
-  // Registra agora e novamente após um tempo (marcadores do DOM podem
-  // aparecer depois que a aplicação termina de renderizar).
-  reportAppInfo();
-  setTimeout(reportAppInfo, 1500);
+  // Registra agora e repetidamente: marcadores do DOM podem aparecer depois
+  // que a aplicação termina de renderizar, e o service worker pode ter
+  // reiniciado (perdendo o cache) — reenviar mantém o cache sempre quente.
+  let reports = 0;
+  function reportLoop() {
+    reportAppInfo();
+    reports++;
+    if (reports < 6) setTimeout(reportLoop, 1500); // ~9s de tentativas
+  }
+  reportLoop();
 
   // Se o frame navegar para outra aplicação (SPA ou troca de iframe),
   // atualiza o registro.

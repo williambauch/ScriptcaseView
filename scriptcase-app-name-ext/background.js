@@ -18,25 +18,49 @@ let appByMenuId = {};   // menuId -> { frameId, appName, project }
 let menuBusy = Promise.resolve();
 
 // Cache de aplicações por aba: tabId -> { frameId: {frameId, appName, project} }
-// Alimentado pelos content scripts (APP_INFO) e consultado no clique direito,
-// permitindo renderizar o menu instantaneamente sem consultar os frames.
-const tabAppsCache = {};
+// Persistido em chrome.storage.session: sobrevive ao reinício do service worker
+// (MV3 encerra o worker após ~30s inativo). Sem isso, o cache em memória se
+// perde e o 1º clique renderiza itens desatualizados — o 2º clique funciona
+// porque o refresh em segundo plano já repovoou o cache.
+const STORAGE_KEY = "scvTabAppsCache";
+let tabAppsCache = {};
+
+async function loadCache() {
+  try {
+    const data = await chrome.storage.session.get(STORAGE_KEY);
+    if (data && data[STORAGE_KEY]) {
+      tabAppsCache = data[STORAGE_KEY];
+    } else {
+      tabAppsCache = {};
+    }
+  } catch (e) {
+    tabAppsCache = {};
+  }
+}
+
+function saveCache() {
+  try {
+    chrome.storage.session.set({ [STORAGE_KEY]: tabAppsCache });
+  } catch (e) { /* storage indisponível */ }
+}
 
 function upsertCache(tabId, frameId, info) {
   if (tabId == null) return false;
   if (!tabAppsCache[tabId]) tabAppsCache[tabId] = {};
   const cache = tabAppsCache[tabId];
   const key = "f" + frameId;
+  let changed = false;
   if (info && info.isScriptcase && info.appName) {
-    if (cache[key] && cache[key].appName === info.appName) return false;
-    cache[key] = { frameId: frameId, appName: info.appName, project: info.project };
-    return true;
-  }
-  if (cache[key]) {
+    if (!(cache[key] && cache[key].appName === info.appName)) {
+      cache[key] = { frameId: frameId, appName: info.appName, project: info.project };
+      changed = true;
+    }
+  } else if (cache[key]) {
     delete cache[key];
-    return true;
+    changed = true;
   }
-  return false;
+  if (changed) saveCache();
+  return changed;
 }
 
 function safeRegister(fn) {
@@ -48,6 +72,9 @@ function safeRegister(fn) {
 async function createMenuItems() {
   if (menuItemsCreated || !canContextMenus) return;
   try {
+    // Remove itens órfãos de execuções anteriores do worker (que persistem no
+    // Chrome após o reinício do service worker). Evita "duplicate id".
+    await chrome.contextMenus.removeAll();
     await chrome.contextMenus.create({
       id: MENU_FIELD,
       title: "🖊️ …",
@@ -152,6 +179,8 @@ async function renderAppList(apps) {
 }
 
 async function handleContextMenuOpen(tabId, clickedFrameId, fieldInfo) {
+  // Garante o cache carregado (o worker pode ter reiniciado desde o último uso)
+  await loadCache();
   await createMenuItems();
 
   // Nome do campo (se o clique foi num campo) + separador
@@ -206,12 +235,14 @@ safeRegister(() => {
   chrome.webNavigation.onCommitted.addListener((details) => {
     if (details.frameId === 0) {
       delete tabAppsCache[details.tabId];
+      saveCache();
     }
   });
 });
 
 safeRegister(() => {
   chrome.runtime.onInstalled.addListener(async (details) => {
+    await loadCache();
     await createMenuItems();
     if (details && details.reason === "install") {
       chrome.runtime.openOptionsPage();
@@ -221,9 +252,13 @@ safeRegister(() => {
 
 safeRegister(() => {
   chrome.runtime.onStartup.addListener(async () => {
+    await loadCache();
     await createMenuItems();
   });
 });
+
+// Carrega o cache assim que o worker inicia (mesmo sem eventos)
+loadCache();
 
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   if (!tab || tab.id == null) return;
