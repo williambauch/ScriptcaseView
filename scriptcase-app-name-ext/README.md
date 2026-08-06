@@ -65,22 +65,7 @@ Clique no ícone da extensão → **⚙️ Configurações**, ou com o botão di
 - **webNavigation** — listar todos os frames (iframes) da página para coletar as aplicações
 - Acesso a **http://\*/\* e https://\*/\*** — necessário para rodar em todos os frames das aplicações (inclusive iframes); recomendado restringir aos domínios do Scriptcase se preferir
 
-## � Depuração
-
-A extensão tem logs de diagnóstico (prefixo `[SCV:BG]` no service worker e `[SCV:CS]` no content script). Para visualizar:
-
-1. **Service worker**: abra `chrome://extensions` → card **ScriptcaseView** → clique no link **"Service worker"** (abre o DevTools do worker). Lá aparecem os logs `[SCV:BG]`.
-2. **Content script**: abra o DevTools da página da aplicação (F12) → aba **Console**. Os logs `[SCV:CS]` aparecem para cada frame.
-
-O que procurar (ao clicar com o botão direito):
-- `🖱️ CONTEXT_MENU_OPEN` — o content script avisou o clique (app + campo)
-- `👁️ onShown disparado` — o Chrome chamou o evento antes de desenhar o menu
-- `▶ handleContextMenuOpen` e `✔ ... concluído em X ms` — o tempo de renderização
-- `📡 APP_INFO` — os frames se registrando no cache
-
-Para silenciar os logs, mude `DEBUG` para `false` em `background.js` e `content.js`.
-
-## �📁 Estrutura
+## 📁 Estrutura
 
 ```
 scriptcase-app-name-ext/
