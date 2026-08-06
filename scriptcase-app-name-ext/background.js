@@ -11,12 +11,31 @@ const MENU_SEP = "scv-sep";
 const MAX_ITEMS = 12;
 const MENU_CONTEXTS = ["page", "frame", "selection", "editable", "link", "image", "video", "audio"];
 
+/* ================= DEBUG =================
+ * Logs de diagnóstico no console do service worker:
+ * chrome://extensions → card ScriptcaseView → link "Service worker"
+ * Para silenciar, mude DEBUG para false (ou remova esta seção).
+ * ========================================= */
+const DEBUG = true;
+function dbg(...args) {
+  if (!DEBUG) return;
+  try { console.log("[SCV:BG]", new Date().toISOString().slice(11, 23), ...args); } catch (e) {}
+}
+function dbgErr(...args) {
+  if (!DEBUG) return;
+  try { console.error("[SCV:BG]", new Date().toISOString().slice(11, 23), ...args); } catch (e) {}
+}
+
+dbg("🚀 worker iniciado");
+
 const canContextMenus = !!(chrome.contextMenus && chrome.contextMenus.create);
 // onShown é o evento oficial que dispara ANTES do menu ser desenhado pelo
 // Chrome — é o único jeito de o 1º clique já mostrar os títulos atualizados.
 // (Na primeira versão ele causou erro de worker; aqui é usado com detecção
 // segura e fallback via CONTEXT_MENU_OPEN do content script.)
 const hasOnShown = !!(chrome.contextMenus && chrome.contextMenus.onShown);
+
+dbg("canContextMenus:", canContextMenus, "| hasOnShown:", hasOnShown);
 
 let menuItemsCreated = false;
 let appByMenuId = {};   // menuId -> { frameId, appName, project }
@@ -45,7 +64,9 @@ async function loadCache() {
     } else {
       tabAppsCache = {};
     }
+    dbg("loadCache: abas no cache =", Object.keys(tabAppsCache).length);
   } catch (e) {
+    dbgErr("loadCache erro:", e && e.message);
     tabAppsCache = {};
   }
 }
@@ -88,10 +109,17 @@ function safeRegister(fn) {
 // antigas. Isso garante que no 1º clique os itens já existam quando o menu
 // for desenhado.
 async function createMenuItems(force) {
-  if (!canContextMenus) return;
-  if (!force && menuItemsCreated) return;
+  if (!canContextMenus) {
+    dbgErr("createMenuItems: contextMenus indisponível");
+    return;
+  }
+  if (!force && menuItemsCreated) {
+    dbg("createMenuItems: já criados (skip)");
+    return;
+  }
+  dbg("createMenuItems: criando itens (force=" + force + ")…");
   if (force) {
-    try { await chrome.contextMenus.removeAll(); } catch (e) {}
+    try { await chrome.contextMenus.removeAll(); } catch (e) { dbgErr("removeAll erro:", e && e.message); }
     menuItemsCreated = false;
   }
   try {
@@ -122,9 +150,11 @@ async function createMenuItems(force) {
       )
     ));
     menuItemsCreated = true;
+    dbg("createMenuItems: OK (14 itens)");
   } catch (e) {
     // duplicate id = os itens já existem (worker reiniciou, itens persistem)
     menuItemsCreated = true;
+    dbg("createMenuItems: itens já existiam (", e && e.message, ")");
   }
 }
 
@@ -189,6 +219,7 @@ async function refreshAppsFromFrames(tabId, clickedFrameId, showLoading) {
 
 async function renderAppList(apps, showLoading) {
   if (!menuItemsCreated || !canContextMenus) return;
+  dbg("renderAppList: apps=", JSON.stringify(apps.map((a) => ({ app: a.appName, click: a.clicked }))), "| showLoading=", showLoading);
   appByMenuId = {};
   const loading = showLoading && apps.length === 0;
   const tasks = [];
@@ -216,9 +247,12 @@ async function renderAppList(apps, showLoading) {
     }
   }
   await Promise.all(tasks);
+  dbg("renderAppList: concluído");
 }
 
 async function handleContextMenuOpen(tabId, clickedFrameId, fieldInfo, isScriptcasePage) {
+  dbg("▶ handleContextMenuOpen | tab=", tabId, "| frame=", clickedFrameId, "| isSc=", isScriptcasePage, "| campo=", fieldInfo && fieldInfo.fieldName);
+  const t0 = Date.now();
   // Garante o cache carregado e os itens criados (worker pode ter reiniciado)
   await Promise.all([loadCache(), createMenuItems(false)]);
 
@@ -238,6 +272,7 @@ async function handleContextMenuOpen(tabId, clickedFrameId, fieldInfo, isScriptc
   const apps = getCachedApps(tabId, clickedFrameId);
   await renderAppList(apps, isScriptcasePage);
   refreshMenus();
+  dbg("✔ handleContextMenuOpen concluído em", Date.now() - t0, "ms");
 
   // Sincronização em segundo plano (não bloqueia a abertura do menu)
   refreshAppsFromFrames(tabId, clickedFrameId, isScriptcasePage);
@@ -254,12 +289,14 @@ safeRegister(() => {
 
     // Registro do frame: alimenta o cache (acontece no load da página)
     if (msg.type === "APP_INFO") {
+      dbg("📡 APP_INFO | tab=", tabId, "| frame=", frameId, "| app=", msg.appInfo && msg.appInfo.appName, "| isSc=", msg.appInfo && msg.appInfo.isScriptcase);
       upsertCache(tabId, frameId, msg.appInfo || null);
       return;
     }
 
     if (msg.type !== "CONTEXT_MENU_OPEN") return;
 
+    dbg("🖱️ CONTEXT_MENU_OPEN | tab=", tabId, "| frame=", frameId, "| app=", msg.appInfo && msg.appInfo.appName, "| campo=", msg.fieldInfo && msg.fieldInfo.fieldName);
     // Atualiza o cache e guarda o contexto do clique (consumido pelo onShown)
     upsertCache(tabId, frameId, msg.appInfo || null);
     pendingCtx = {
@@ -296,6 +333,8 @@ if (hasOnShown) {
     chrome.contextMenus.onShown.addListener(async (info, tab) => {
       if (!tab || tab.id == null) return;
       const frameId = typeof info.frameId === "number" ? info.frameId : 0;
+      dbg("👁️ onShown disparado | tab=", tab.id, "| frame=", frameId, "| pageUrl=", (info.pageUrl || "").slice(0, 90));
+      const t0 = Date.now();
 
       let fieldInfo = null;
       let isSc = false;
@@ -304,19 +343,22 @@ if (hasOnShown) {
         // Contexto fresco vindo do content script: sem round-trips a frames
         fieldInfo = pc.fieldInfo;
         isSc = !!(pc.appInfo && pc.appInfo.isScriptcase);
+        dbg("👁️ onShown: usando pendingCtx (idade", Date.now() - pc.ts, "ms)");
       } else {
+        dbg("👁️ onShown: pendingCtx NÃO bateu (", pc ? "pc=" + pc.tabId + "/" + pc.frameId + " idade=" + (Date.now() - pc.ts) + "ms" : "sem pc", ") → consultando frame…");
         // Fallback: consulta o frame diretamente
         try {
           const r = await chrome.tabs.sendMessage(tab.id, { type: "GET_FIELD_INFO" }, { frameId: frameId });
           if (r && r.fieldName) fieldInfo = r;
-        } catch (e) { /* frame sem content script */ }
+        } catch (e) { dbg("onShown: GET_FIELD_INFO sem resposta"); }
         try {
           const r = await chrome.tabs.sendMessage(tab.id, { type: "GET_APP_INFO" }, { frameId: frameId });
           isSc = !!(r && r.isScriptcase);
-        } catch (e) {}
+        } catch (e) { dbg("onShown: GET_APP_INFO sem resposta"); }
       }
 
       await handleContextMenuOpen(tab.id, frameId, fieldInfo, isSc);
+      dbg("👁️ onShown concluído em", Date.now() - t0, "ms");
     });
   });
 }
@@ -325,9 +367,17 @@ if (hasOnShown) {
 safeRegister(() => {
   chrome.webNavigation.onCommitted.addListener((details) => {
     if (details.frameId === 0) {
+      dbg("🧭 navegação (tab", details.tabId, ") → cache da aba limpo");
       delete tabAppsCache[details.tabId];
       saveCache();
     }
+  });
+});
+
+// Log quando o worker é suspenso (útil p/ entender ciclos de vida)
+safeRegister(() => {
+  chrome.runtime.onSuspend.addListener(() => {
+    dbg("😴 worker suspenso");
   });
 });
 
@@ -354,6 +404,7 @@ loadCache();
 
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   if (!tab || tab.id == null) return;
+  dbg("🖱️ onClicked | menuId=", info.menuItemId, "| tab=", tab.id, "| frame=", info.frameId);
 
   // Copiar nome do campo clicado
   if (info.menuItemId === MENU_FIELD) {

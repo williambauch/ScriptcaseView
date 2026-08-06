@@ -9,6 +9,18 @@
   if (window.__scAppNameExtLoaded) return;
   window.__scAppNameExtLoaded = true;
 
+  /* ================= DEBUG =================
+   * Logs no console da página (F12) — cada frame tem o seu.
+   * Para silenciar, mude DEBUG para false.
+   * ========================================= */
+  const DEBUG = true;
+  function dbg(...args) {
+    if (!DEBUG) return;
+    try { console.log("[SCV:CS]", new Date().toISOString().slice(11, 23), ...args); } catch (e) {}
+  }
+
+  dbg("content script carregado | frameId=", (window.frameElement && window.frameElement.id) || "(top)", "| url=", location.href.slice(0, 100));
+
   const DEFAULTS = {
     scPathMarker: "scriptcase", // marca na URL de páginas Scriptcase
     detectByDom: true,          // detecta apps publicadas via marcadores do DOM
@@ -178,8 +190,10 @@
   // Assim o menu já está atualizado ANTES do primeiro clique direito
   // (resolve o problema de a lista só aparecer correta no segundo clique).
   function reportAppInfo() {
+    const info = getAppInfo();
+    dbg("📡 APP_INFO | app=", info.appName, "| project=", info.project, "| isSc=", info.isScriptcase);
     try {
-      chrome.runtime.sendMessage({ type: "APP_INFO", appInfo: getAppInfo() });
+      chrome.runtime.sendMessage({ type: "APP_INFO", appInfo: info });
     } catch (e) { /* extensão em recarga */ }
   }
 
@@ -233,6 +247,7 @@
       const info = getAppInfo();
       const fieldInfo = getFieldInfo(e.target);
       lastFieldInfo = fieldInfo;
+      dbg("🖱️ contextmenu | app=", info.appName, "| campo=", fieldInfo && fieldInfo.fieldName, "| alvo=", e.target.tagName);
       try {
         chrome.runtime.sendMessage({ type: "CONTEXT_MENU_OPEN", appInfo: info, fieldInfo: fieldInfo });
       } catch (err) { /* extensão em recarga */ }
@@ -246,11 +261,14 @@
     if (!msg || !msg.type) return;
 
     if (msg.type === "GET_APP_INFO") {
-      sendResponse(getAppInfo());
+      const info = getAppInfo();
+      dbg("📥 GET_APP_INFO →", JSON.stringify(info));
+      sendResponse(info);
       return;
     }
 
     if (msg.type === "GET_FIELD_INFO") {
+      dbg("📥 GET_FIELD_INFO →", JSON.stringify(lastFieldInfo));
       sendResponse(lastFieldInfo);
       return;
     }

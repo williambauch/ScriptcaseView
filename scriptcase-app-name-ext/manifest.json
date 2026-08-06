@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "ScriptcaseView",
-  "version": "1.8.0",
+  "version": "1.9.0",
   "description": "Lista as aplicações Scriptcase da página (parent/iframe) ao clicar com o botão direito e copia o nome escolhido, ou o nome do campo (input/select/checkbox) clicado, para a área de transferência.",
   "icons": {
     "16": "icons/icon16.png",
